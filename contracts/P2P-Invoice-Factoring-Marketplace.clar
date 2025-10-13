@@ -171,3 +171,88 @@
         (ok true)
     )
 )
+
+
+(define-map seller-reputation principal {
+    total-invoices: uint,
+    settled-invoices: uint,
+    defaulted-invoices: uint,
+    total-volume: uint,
+    settled-volume: uint,
+    last-activity-block: uint
+})
+
+(define-read-only (get-seller-reputation (seller principal))
+    (default-to {
+        total-invoices: u0,
+        settled-invoices: u0,
+        defaulted-invoices: u0,
+        total-volume: u0,
+        settled-volume: u0,
+        last-activity-block: u0
+    } (map-get? seller-reputation seller))
+)
+
+(define-read-only (calculate-reputation-score (seller principal))
+    (let (
+        (rep-data (get-seller-reputation seller))
+        (total (get total-invoices rep-data))
+        (settled (get settled-invoices rep-data))
+        (defaulted (get defaulted-invoices rep-data))
+    )
+        (if (is-eq total u0)
+            u0
+            (let (
+                (success-rate (/ (* settled u10000) total))
+                (default-penalty (/ (* defaulted u2000) total))
+                (volume-bonus (if (> (get settled-volume rep-data) u1000000) u500 u0))
+                (recency-bonus (if (> (get last-activity-block rep-data) (- stacks-block-height u4320)) u300 u0))
+            )
+                (if (>= success-rate default-penalty)
+                    (+ (- success-rate default-penalty) volume-bonus recency-bonus)
+                    u0
+                )
+            )
+        )
+    )
+)
+
+(define-private (update-reputation-on-create (seller principal) (amount uint))
+    (let (
+        (current-rep (get-seller-reputation seller))
+        (new-total (+ (get total-invoices current-rep) u1))
+        (new-volume (+ (get total-volume current-rep) amount))
+    )
+        (map-set seller-reputation seller (merge current-rep {
+            total-invoices: new-total,
+            total-volume: new-volume,
+            last-activity-block: stacks-block-height
+        }))
+    )
+)
+
+(define-private (update-reputation-on-settle (seller principal) (amount uint))
+    (let (
+        (current-rep (get-seller-reputation seller))
+        (new-settled (+ (get settled-invoices current-rep) u1))
+        (new-settled-volume (+ (get settled-volume current-rep) amount))
+    )
+        (map-set seller-reputation seller (merge current-rep {
+            settled-invoices: new-settled,
+            settled-volume: new-settled-volume,
+            last-activity-block: stacks-block-height
+        }))
+    )
+)
+
+(define-private (update-reputation-on-default (seller principal))
+    (let (
+        (current-rep (get-seller-reputation seller))
+        (new-defaulted (+ (get defaulted-invoices current-rep) u1))
+    )
+        (map-set seller-reputation seller (merge current-rep {
+            defaulted-invoices: new-defaulted,
+            last-activity-block: stacks-block-height
+        }))
+    )
+)
