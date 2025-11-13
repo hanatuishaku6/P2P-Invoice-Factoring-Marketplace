@@ -256,3 +256,99 @@
         }))
     )
 )
+
+
+(define-map invoice-bids {invoice-id: uint, bidder: principal} {
+    bid-amount: uint,
+    bid-block: uint,
+    status: (string-ascii 10)
+})
+
+(define-map highest-bid uint {
+    bidder: principal,
+    amount: uint
+})
+
+(define-constant ERR_BID_TOO_LOW (err u1008))
+(define-constant ERR_BID_NOT_FOUND (err u1009))
+(define-constant ERR_CANNOT_BID_OWN_INVOICE (err u1010))
+
+(define-public (place-bid (invoice-id uint) (bid-amount uint))
+    (let (
+        (invoice-data (unwrap! (map-get? invoices invoice-id) ERR_INVOICE_NOT_FOUND))
+        (bidder-balance (default-to u0 (map-get? user-balances tx-sender)))
+        (current-highest (map-get? highest-bid invoice-id))
+    )
+        (asserts! (is-eq (get status invoice-data) "for-sale") ERR_INVOICE_NOT_FOR_SALE)
+        (asserts! (not (is-eq tx-sender (get seller invoice-data))) ERR_CANNOT_BID_OWN_INVOICE)
+        (asserts! (>= bidder-balance bid-amount) ERR_INSUFFICIENT_FUNDS)
+        (asserts! (> bid-amount u0) ERR_INVALID_AMOUNT)
+        (asserts! 
+            (match current-highest
+                existing-bid (> bid-amount (get amount existing-bid))
+                true
+            )
+            ERR_BID_TOO_LOW
+        )
+        
+        (map-set invoice-bids {invoice-id: invoice-id, bidder: tx-sender} {
+            bid-amount: bid-amount,
+            bid-block: stacks-block-height,
+            status: "active"
+        })
+        
+        (map-set highest-bid invoice-id {
+            bidder: tx-sender,
+            amount: bid-amount
+        })
+        
+        (ok true)
+    )
+)
+
+(define-public (accept-bid (invoice-id uint) (bidder principal))
+    (let (
+        (invoice-data (unwrap! (map-get? invoices invoice-id) ERR_INVOICE_NOT_FOUND))
+        (bid-data (unwrap! (map-get? invoice-bids {invoice-id: invoice-id, bidder: bidder}) ERR_BID_NOT_FOUND))
+        (bidder-balance (default-to u0 (map-get? user-balances bidder)))
+        (seller-balance (default-to u0 (map-get? user-balances tx-sender)))
+    )
+        (asserts! (is-eq (get seller invoice-data) tx-sender) ERR_NOT_AUTHORIZED)
+        (asserts! (is-eq (get status invoice-data) "for-sale") ERR_INVOICE_NOT_FOR_SALE)
+        (asserts! (is-eq (get status bid-data) "active") ERR_BID_NOT_FOUND)
+        (asserts! (>= bidder-balance (get bid-amount bid-data)) ERR_INSUFFICIENT_FUNDS)
+        
+        (map-set user-balances bidder (- bidder-balance (get bid-amount bid-data)))
+        (map-set user-balances tx-sender (+ seller-balance (get bid-amount bid-data)))
+        
+        (map-set invoices invoice-id (merge invoice-data {
+            status: "sold",
+            buyer: (some bidder),
+            sale-price: (get bid-amount bid-data)
+        }))
+        
+        (map-set invoice-bids {invoice-id: invoice-id, bidder: bidder} 
+            (merge bid-data {status: "accepted"}))
+        
+        (ok (get bid-amount bid-data))
+    )
+)
+
+(define-public (cancel-bid (invoice-id uint))
+    (let (
+        (bid-data (unwrap! (map-get? invoice-bids {invoice-id: invoice-id, bidder: tx-sender}) ERR_BID_NOT_FOUND))
+    )
+        (asserts! (is-eq (get status bid-data) "active") ERR_BID_NOT_FOUND)
+        (map-set invoice-bids {invoice-id: invoice-id, bidder: tx-sender}
+            (merge bid-data {status: "cancelled"}))
+        (ok true)
+    )
+)
+
+(define-read-only (get-bid (invoice-id uint) (bidder principal))
+    (map-get? invoice-bids {invoice-id: invoice-id, bidder: bidder})
+)
+
+(define-read-only (get-highest-bid (invoice-id uint))
+    (map-get? highest-bid invoice-id)
+)
